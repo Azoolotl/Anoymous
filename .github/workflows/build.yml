@@ -13,11 +13,16 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
-      - name: Set up Java 21
+      - name: Install Java 21 toolchain for Minecraft
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+      - name: Install Java 25 for Fabric Loom
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
