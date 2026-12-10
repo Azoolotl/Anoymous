@@ -1,0 +1,40 @@
+name: Build THE ANONYMOUS
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.1'
+      - name: Reassemble source archive
+        run: |
+          mkdir -p build-src
+          cat source-parts/part-*.b64 | base64 --decode > the-anonymous-0.2.0-alpha.tar.xz
+          xz --test the-anonymous-0.2.0-alpha.tar.xz
+          tar -xJf the-anonymous-0.2.0-alpha.tar.xz -C build-src
+      - name: Compile and package
+        working-directory: build-src/TheAnonymous
+        run: gradle --no-daemon clean build
+      - name: Upload mod JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: the-anonymous-0.2.0-alpha
+          path: build-src/TheAnonymous/build/libs/the-anonymous-0.2.0-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
