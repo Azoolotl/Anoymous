@@ -131,4 +131,62 @@ edit(src + "TheAnonymousMod.java", [
     ("newPlayer.getServer()", "newPlayer.level().getServer()"),
 ])
 
+
+# Add an administrator-only progression override without resetting the active hunt.
+commands_path = src + "AnonymousCommands.java"
+edit(commands_path, [
+    (
+        '                .then(Commands.literal("ability")',
+        '                .then(Commands.literal("unlockall").requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_ADMIN))\n'
+        '                        .executes(context -> unlockAll(context.getSource(), null))\n'
+        '                        .then(Commands.argument("player", EntityArgument.player())\n'
+        '                                .executes(context -> unlockAll(context.getSource(), EntityArgument.getPlayer(context, "player")))))\n'
+        '                .then(Commands.literal("ability")'
+    ),
+    (
+        '    private static int activate(CommandSourceStack source, String ability)',
+        '''    private static int unlockAll(CommandSourceStack source, ServerPlayer requestedTarget) {
+        MinecraftServer server = source.getServer();
+        AnonymousData data = StateStore.get(server);
+        if (!data.hasHunter()) {
+            source.sendFailure(Component.literal("There is no active Anonymous Hunter to unlock."));
+            return 0;
+        }
+        if (requestedTarget != null && !data.isHunter(requestedTarget.getUUID())) {
+            source.sendFailure(Component.literal("The specified player is not the active Anonymous Hunter."));
+            return 0;
+        }
+
+        data.tier = 4;
+        data.tasksCompletedInTier = 2;
+        data.activeTask = null;
+        data.completedTaskIdsThisTier.clear();
+        data.completedTaskIdsThisTier.add("elite_target");
+        data.completedTaskIdsThisTier.add("survive_final_trial");
+        data.unlockedAbilities.addAll(java.util.Set.of(
+                "void_strike", "shadow_step", "predator", "gods_wrath", "divine_execution"));
+        data.divineExecutionUnlocked = true;
+        data.pvpWinStreak = 0;
+        data.abilityCooldowns.clear();
+        StateStore.save(server);
+
+        ServerPlayer hunter = onlineHunter(server, data);
+        if (hunter != null) {
+            hunter.sendSystemMessage(Component.literal("✦ THE GOD HAS REMOVED ALL LIMITS ✦")
+                    .withStyle(ChatFormatting.DARK_PURPLE, ChatFormatting.BOLD));
+            hunter.sendSystemMessage(Component.literal("All four tiers completed. Every ability is unlocked.")
+                    .withStyle(ChatFormatting.LIGHT_PURPLE));
+            hunter.sendSystemMessage(Component.literal("DIVINE EXECUTION is now permanently active for this hunt.")
+                    .withStyle(ChatFormatting.DARK_PURPLE));
+        }
+        source.sendSuccess(() -> Component.literal("Unlocked every ability and advanced " + data.hunterName + " to Tier IV. Divine Execution is active."), true);
+        TheAnonymousMod.LOGGER.warn("ADMIN {} granted all tiers and abilities to active Hunter {} ({}).",
+                source.getTextName(), data.hunterName, data.hunterUuid);
+        return 1;
+    }
+
+    private static int activate(CommandSourceStack source, String ability)'''
+    )
+]);
+
 print(f"Applied/verified THE ANONYMOUS Minecraft 1.21.11 compatibility patch: {root}")
