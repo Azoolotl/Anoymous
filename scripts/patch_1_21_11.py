@@ -437,3 +437,549 @@ edit(src + "TheAnonymousMod.java", [
 ])
 
 print(f"Applied/verified THE ANONYMOUS Minecraft 1.21.11 compatibility patch: {root}")
+
+
+# ---------------------------------------------------------------------------
+# THE GOD'S PRESENCE: adaptive combat awareness, interventions, and memory.
+# This class is injected after the compatibility patch so it uses the final
+# 1.21.11 Mojang-mapped source API directly.
+# ---------------------------------------------------------------------------
+presence_path = root / (src + "GodPresenceSystem.java")
+presence_code = r'''package dev.kuku.theanonymous;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+
+public final class GodPresenceSystem {
+    private static final long COMBAT_MEMORY_TICKS = 200L;
+    private static final long ARMOR_REPAIR_INTERVAL = 100L;
+    private static final long ARMOR_WARNING_REMAINING = 100L;
+    private static final long PURSUIT_DURATION = 200L;
+    private static final long PURSUIT_COOLDOWN = 1200L;
+    private static final long PROTECTION_COOLDOWN = 2400L;
+    private static final long MOMENTUM_COOLDOWN = 400L;
+    private static final long MOMENTUM_WINDOW = 120L;
+    private static final int MEMORY_LIMIT = 512;
+    private static final EquipmentSlot[] ARMOR_SLOTS = {
+            EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
+    };
+
+    private static final Map<UUID, HunterState> HUNTERS = new HashMap<>();
+    private static final Map<UUID, OpponentMemory> OPPONENTS = new HashMap<>();
+    private static Path memoryFile;
+    private static boolean memoryLoaded;
+    private static boolean memoryDirty;
+    private static long lastMemorySaveTick;
+
+    private GodPresenceSystem() {}
+
+    public static void clearTransientState() {
+        HUNTERS.clear();
+        OPPONENTS.clear();
+        memoryFile = null;
+        memoryLoaded = false;
+        memoryDirty = false;
+        lastMemorySaveTick = 0L;
+    }
+
+    public static void tick(MinecraftServer server) {
+        if (server == null) return;
+
+        AnonymousData data = StateStore.get(server);
+        if (!data.hasHunter()) return;
+
+        ServerPlayer hunter = null;
+        for (ServerPlayer candidate : server.getPlayerList().getPlayers()) {
+            if (data.isHunter(candidate.getUUID())) {
+                hunter = candidate;
+                break;
+            }
+        }
+        if (hunter == null || !hunter.isAlive()) return;
+
+        long now = server.overworld().getGameTime();
+        ensureMemoryLoaded(server);
+        HunterState state = HUNTERS.computeIfAbsent(hunter.getUUID(), ignored -> new HunterState());
+        state.lastSeenTick = now;
+
+        processHunterHealth(hunter, state, now);
+
+        ServerPlayer target = selectTarget(hunter);
+        if (target != null) {
+            processTarget(server, hunter, target, state, now);
+        } else {
+            state.currentTarget = null;
+            state.previousTargetDistance = Double.NaN;
+            state.previousTargetHealth = Float.NaN;
+        }
+
+        boolean combatActive = now - state.lastCombatTick <= COMBAT_MEMORY_TICKS;
+        if (combatActive) {
+            preserveArmor(hunter, state, now);
+            protectHunter(hunter, state, now);
+            warnAboutSurroundings(server, hunter, state, now);
+        }
+
+        renderPursuit(hunter, state, now);
+        saveMemoryIfNeeded(now);
+    }
+
+    private static ServerPlayer selectTarget(ServerPlayer hunter) {
+        LivingEntity attacked = hunter.getLastHurtMob();
+        if (attacked instanceof ServerPlayer player && player != hunter && player.isAlive()) {
+            return player;
+        }
+        LivingEntity attacker = hunter.getLastHurtByMob();
+        if (attacker instanceof ServerPlayer player && player != hunter && player.isAlive()) {
+            return player;
+        }
+        return null;
+    }
+
+    private static void processHunterHealth(ServerPlayer hunter, HunterState state, long now) {
+        float health = hunter.getHealth();
+        if (!Float.isNaN(state.previousHunterHealth) && health < state.previousHunterHealth - 0.05F) {
+            state.lastCombatTick = now;
+            LivingEntity attacker = hunter.getLastHurtByMob();
+            if (attacker instanceof ServerPlayer player && player != hunter) {
+                speak(state, hunter, "Your condition is deteriorating. Watch your surroundings.",
+                        now, 2, "hunter_damage", 100L);
+            }
+        }
+        state.previousHunterHealth = health;
+    }
+
+    private static void processTarget(MinecraftServer server, ServerPlayer hunter,
+                                      ServerPlayer target, HunterState state, long now) {
+        boolean newTarget = state.currentTarget == null
+                || !state.currentTarget.equals(target.getUUID());
+
+        if (newTarget) {
+            state.currentTarget = target.getUUID();
+            state.previousTargetHealth = target.getHealth();
+            state.previousTargetDistance = hunter.distanceTo(target);
+            state.lastCombatTick = now;
+            state.hitChain = 0;
+            state.targetDeathRecorded = false;
+
+            OpponentMemory memory = OPPONENTS.computeIfAbsent(target.getUUID(), ignored -> new OpponentMemory());
+            memory.encounters++;
+            memory.lastSeenTick = now;
+            memoryDirty = true;
+
+            String threat = classifyThreat(target, memory);
+            String weapon = safeItemName(target.getMainHandItem());
+            int healthPercent = Math.max(0, Math.min(100,
+                    Math.round((target.getHealth() / Math.max(1.0F, target.getMaxHealth())) * 100.0F)));
+            speak(state, hunter,
+                    "Observation: " + healthPercent + "% health, armour " + target.getArmorValue()
+                            + ", weapon " + weapon + ". Threat: " + threat + ".",
+                    now, 1, "target_analysis", 200L);
+
+            if (memory.encounters > 1) {
+                speak(state, hunter, "I remember this opponent. Their methods are becoming familiar.",
+                        now, 1, "remembered_opponent", 400L);
+            } else if (memory.defeatsOfHunter > 0) {
+                speak(state, hunter, "This is the one who defeated you. I trust you remember.",
+                        now, 3, "old_defeater", 1200L);
+            } else if (memory.retreats >= 3) {
+                speak(state, hunter, "This one has a habit of retreating when pressured. Be ready.",
+                        now, 2, "known_retreat", 600L);
+            } else if (memory.healing >= 3) {
+                speak(state, hunter, "They rely heavily on recovery. Do not give them time.",
+                        now, 2, "known_healer", 600L);
+            }
+        }
+
+        float health = target.getHealth();
+        double distance = hunter.distanceTo(target);
+        double previousDistance = state.previousTargetDistance;
+        float previousHealth = state.previousTargetHealth;
+
+        if (!Float.isNaN(previousHealth)) {
+            if (health < previousHealth - 0.05F) {
+                state.lastCombatTick = now;
+                if (target.getLastHurtByMob() == hunter) {
+                    registerSuccessfulHit(hunter, target, state, now);
+                }
+            } else if (health > previousHealth + 0.25F) {
+                state.lastCombatTick = now;
+                OpponentMemory memory = OPPONENTS.computeIfAbsent(target.getUUID(), ignored -> new OpponentMemory());
+                memory.healing++;
+                memory.lastSeenTick = now;
+                memoryDirty = true;
+                speak(state, hunter, "They are recovering. Do not give them time to regain their strength.",
+                        now, 2, "target_recovery", 300L);
+            }
+        }
+
+        if (!Double.isNaN(previousDistance)) {
+            boolean visiblyRetreating = distance > previousDistance + 0.9D && distance > 12.0D;
+            boolean hiddenNearby = !hunter.hasLineOfSight(target) && distance > 8.0D && distance <= 64.0D;
+            if (visiblyRetreating || hiddenNearby) {
+                startPursuit(hunter, target, state, now, visiblyRetreating);
+            }
+        }
+
+        int nearbyEnemies = countNearbyPlayers(server, hunter, 12.0D);
+        String threat = classifyThreat(target,
+                OPPONENTS.computeIfAbsent(target.getUUID(), ignored -> new OpponentMemory()));
+        if ("EXCEPTIONAL".equals(threat) || ("HIGH".equals(threat) && nearbyEnemies >= 2)) {
+            speak(state, hunter, "Exercise caution. This opponent presents a serious threat.",
+                    now, 3, "danger_assessment", 600L);
+        }
+
+        if (!hunter.hasLineOfSight(target) && distance <= 12.0D) {
+            speak(state, hunter, "Behind you. React.",
+                    now, 4, "enemy_behind", 160L);
+        } else if (distance >= 10.0D && distance <= 36.0D && hunter.hasLineOfSight(target)
+                && (target.getMainHandItem().is(Items.BOW) || target.getMainHandItem().is(Items.CROSSBOW))) {
+            speak(state, hunter, "A ranged attack is possible. Keep moving.",
+                    now, 2, "ranged_threat", 400L);
+        }
+
+        state.previousTargetHealth = health;
+        state.previousTargetDistance = distance;
+        state.lastTargetPosition = target.position();
+        state.lastTargetDimension = target.level().dimension();
+        state.currentTarget = target.getUUID();
+        state.lastSeenTick = now;
+    }
+
+    private static void registerSuccessfulHit(ServerPlayer hunter, ServerPlayer target,
+                                              HunterState state, long now) {
+        if (now - state.lastMomentumHitTick > MOMENTUM_WINDOW) {
+            state.hitChain = 0;
+        }
+        state.lastMomentumHitTick = now;
+        state.hitChain++;
+
+        if (state.hitChain >= 3 && now >= state.momentumCooldownUntil) {
+            boolean applied = hunter.addEffect(new MobEffectInstance(MobEffects.SPEED, 60, 0, false, true, true));
+            if (applied) {
+                state.momentumCooldownUntil = now + MOMENTUM_COOLDOWN;
+                state.hitChain = 0;
+                speak(state, hunter, "Excellent. Maintain your momentum.",
+                        now, 2, "divine_momentum", MOMENTUM_COOLDOWN);
+            }
+        }
+    }
+
+    private static void preserveArmor(ServerPlayer hunter, HunterState state, long now) {
+        boolean damagedArmor = false;
+        for (EquipmentSlot slot : ARMOR_SLOTS) {
+            ItemStack stack = hunter.getItemBySlot(slot);
+            if (stack.isEmpty() || stack.getMaxDamage() <= 0) {
+                state.warnedArmorSlots.remove(slot);
+                continue;
+            }
+
+            int remaining = stack.getMaxDamage() - stack.getDamageValue();
+            if (remaining > 0 && remaining <= ARMOR_WARNING_REMAINING) {
+                if (state.warnedArmorSlots.add(slot)) {
+                    speak(state, hunter, "Your armour is close to breaking. I will preserve what remains.",
+                            now, 3, "armor_warning", 600L);
+                }
+            } else if (remaining > ARMOR_WARNING_REMAINING) {
+                state.warnedArmorSlots.remove(slot);
+            }
+
+            if (stack.getDamageValue() > 0) damagedArmor = true;
+        }
+
+        if (!damagedArmor || now - state.lastArmorRepairTick < ARMOR_REPAIR_INTERVAL) return;
+
+        boolean repaired = false;
+        for (EquipmentSlot slot : ARMOR_SLOTS) {
+            ItemStack stack = hunter.getItemBySlot(slot);
+            if (!stack.isEmpty() && stack.getDamageValue() > 0) {
+                stack.setDamageValue(Math.max(0, stack.getDamageValue() - 1));
+                repaired = true;
+            }
+        }
+
+        state.lastArmorRepairTick = now;
+        if (repaired) {
+            speak(state, hunter, "Your armour is mended. Continue the hunt.",
+                    now, 1, "armor_repaired", ARMOR_REPAIR_INTERVAL);
+        }
+    }
+
+    private static void protectHunter(ServerPlayer hunter, HunterState state, long now) {
+        float maxHealth = hunter.getMaxHealth();
+        if (maxHealth <= 0.0F || hunter.getHealth() > maxHealth * 0.25F
+                || now < state.protectionCooldownUntil || hunter.hasEffect(MobEffects.ABSORPTION)) {
+            return;
+        }
+
+        if (hunter.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 100, 0, false, true, true))) {
+            state.protectionCooldownUntil = now + PROTECTION_COOLDOWN;
+            speak(state, hunter, "Enough. I will preserve your life. Finish this carefully.",
+                    now, 4, "divine_protection", PROTECTION_COOLDOWN);
+        }
+    }
+
+    private static void startPursuit(ServerPlayer hunter, ServerPlayer target,
+                                     HunterState state, long now, boolean retreating) {
+        if (now < state.pursuitCooldownUntil || state.trackingUntil > now) return;
+
+        state.trackingTarget = target.getUUID();
+        state.trackingUntil = now + PURSUIT_DURATION;
+        state.pursuitCooldownUntil = now + PURSUIT_COOLDOWN;
+        state.trackingLastPosition = target.position();
+        state.trackingDimension = hunter.level().dimension();
+
+        if (retreating) {
+            OpponentMemory memory = OPPONENTS.computeIfAbsent(target.getUUID(), ignored -> new OpponentMemory());
+            memory.retreats++;
+            memory.lastSeenTick = now;
+            memoryDirty = true;
+            speak(state, hunter, "They are attempting to escape. I will not lose sight of them.",
+                    now, 3, "target_fleeing", 600L);
+        } else {
+            speak(state, hunter, "You are searching in the wrong direction. Follow the light.",
+                    now, 3, "divine_pursuit", PURSUIT_COOLDOWN);
+        }
+    }
+
+    private static void renderPursuit(ServerPlayer hunter, HunterState state, long now) {
+        if (state.trackingTarget == null || now > state.trackingUntil) return;
+        if (!hunter.level().dimension().equals(state.trackingDimension)) {
+            state.trackingTarget = null;
+            return;
+        }
+
+        ServerPlayer target = hunter.level().getServer().getPlayerList().getPlayer(state.trackingTarget);
+        if (target != null && target.level() == hunter.level()) {
+            state.trackingLastPosition = target.position();
+        }
+
+        if (state.trackingLastPosition == null || now % 5L != 0L) return;
+        ServerLevel level = (ServerLevel) hunter.level();
+
+        if (target != null && target.level() == hunter.level()) {
+            Vec3 start = hunter.getEyePosition();
+            Vec3 end = target.position().add(0.0D, target.getBbHeight() * 0.55D, 0.0D);
+            Vec3 delta = end.subtract(start);
+            double distance = delta.length();
+            if (distance > 96.0D) {
+                end = start.add(delta.normalize().scale(96.0D));
+                delta = end.subtract(start);
+                distance = 96.0D;
+            }
+            int points = Math.max(2, Math.min(64, (int) (distance / 1.5D)));
+            for (int i = 0; i <= points; i++) {
+                Vec3 point = start.add(delta.scale((double) i / (double) points));
+                level.sendParticles(hunter, ParticleTypes.END_ROD, true,
+                        point.x, point.y, point.z, 1, 0.0D, 0.0D, 0.0D, 0.0D);
+            }
+        } else {
+            Vec3 point = state.trackingLastPosition.add(0.0D, 0.75D, 0.0D);
+            level.sendParticles(hunter, ParticleTypes.END_ROD, true,
+                    point.x, point.y, point.z, 4, 0.35D, 0.45D, 0.35D, 0.01D);
+        }
+    }
+
+    private static void warnAboutSurroundings(MinecraftServer server, ServerPlayer hunter,
+                                              HunterState state, long now) {
+        int nearby = countNearbyPlayers(server, hunter, 12.0D);
+        if (nearby >= 3) {
+            speak(state, hunter, "They are surrounding you. Numbers will not save them, but stay alert.",
+                    now, 3, "surrounded", 600L);
+        }
+    }
+
+    private static int countNearbyPlayers(MinecraftServer server, ServerPlayer hunter, double radius) {
+        int count = 0;
+        double radiusSquared = radius * radius;
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (player == hunter || !player.isAlive() || player.level() != hunter.level()) continue;
+            if (player.distanceToSqr(hunter) <= radiusSquared) count++;
+        }
+        return count;
+    }
+
+    private static String classifyThreat(ServerPlayer target, OpponentMemory memory) {
+        int armor = target.getArmorValue();
+        float healthRatio = target.getHealth() / Math.max(1.0F, target.getMaxHealth());
+        if (memory.defeatsOfHunter > 0 || (armor >= 20 && healthRatio >= 0.80F)) return "EXCEPTIONAL";
+        if (armor >= 18) return "HIGH";
+        if (armor >= 10) return "MODERATE";
+        return "LOW";
+    }
+
+    private static String safeItemName(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return "unarmed";
+        String name = stack.getHoverName().getString();
+        if (name.length() > 32) return name.substring(0, 32);
+        return name;
+    }
+
+    private static void speak(HunterState state, ServerPlayer hunter, String line,
+                              long now, int priority, String event, long eventCooldown) {
+        long readyAt = state.eventCooldowns.getOrDefault(event, 0L);
+        if (now < readyAt) return;
+
+        if (now < state.messageUntil && priority <= state.messagePriority) return;
+        if (priority < 3 && state.lastMessageTick != Long.MIN_VALUE
+                && now - state.lastMessageTick < 60L) return;
+
+        GodDialogue.privateMessage(hunter, line);
+        state.lastMessageTick = now;
+        state.messagePriority = priority;
+        state.messageUntil = now + Math.max(80L, (long) line.length() * 2L + 80L);
+        state.eventCooldowns.put(event, now + eventCooldown);
+    }
+
+    private static void ensureMemoryLoaded(MinecraftServer server) {
+        Path expected = server.getWorldPath(LevelResource.ROOT)
+                .resolve("data").resolve("the_anonymous_presence.dat");
+        if (memoryLoaded && expected.equals(memoryFile)) return;
+
+        OPPONENTS.clear();
+        memoryFile = expected;
+        memoryLoaded = true;
+        memoryDirty = false;
+
+        if (!Files.isRegularFile(memoryFile)) return;
+        try {
+            for (String line : Files.readAllLines(memoryFile, StandardCharsets.UTF_8)) {
+                String[] fields = line.split("\\t");
+                if (fields.length != 6) continue;
+                try {
+                    UUID id = UUID.fromString(fields[0]);
+                    OpponentMemory memory = new OpponentMemory();
+                    memory.encounters = Integer.parseInt(fields[1]);
+                    memory.healing = Integer.parseInt(fields[2]);
+                    memory.retreats = Integer.parseInt(fields[3]);
+                    memory.victories = Integer.parseInt(fields[4]);
+                    memory.lastSeenTick = Long.parseLong(fields[5]);
+                    OPPONENTS.put(id, memory);
+                } catch (IllegalArgumentException ignored) {
+                    // Ignore malformed records without preventing the hunt from loading.
+                }
+            }
+        } catch (IOException ignored) {
+            // Memory is optional; a read failure must never interrupt server startup.
+        }
+    }
+
+    private static void saveMemoryIfNeeded(long now) {
+        if (!memoryDirty || memoryFile == null || now - lastMemorySaveTick < 20L) return;
+
+        if (OPPONENTS.size() > MEMORY_LIMIT) {
+            UUID oldest = OPPONENTS.entrySet().stream()
+                    .min(Comparator.comparingLong(entry -> entry.getValue().lastSeenTick))
+                    .map(Map.Entry::getKey).orElse(null);
+            if (oldest != null) OPPONENTS.remove(oldest);
+        }
+
+        List<String> lines = new ArrayList<>();
+        for (Map.Entry<UUID, OpponentMemory> entry : OPPONENTS.entrySet()) {
+            OpponentMemory memory = entry.getValue();
+            lines.add(entry.getKey() + "\t" + memory.encounters + "\t" + memory.healing
+                    + "\t" + memory.retreats + "\t" + memory.victories + "\t" + memory.lastSeenTick);
+        }
+
+        try {
+            Files.createDirectories(memoryFile.getParent());
+            Path temporary = memoryFile.resolveSibling(memoryFile.getFileName().toString() + ".tmp");
+            Files.write(temporary, lines, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            try {
+                Files.move(temporary, memoryFile, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicMoveUnavailable) {
+                Files.move(temporary, memoryFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+            memoryDirty = false;
+            lastMemorySaveTick = now;
+        } catch (IOException ignored) {
+            // Failed persistence is retried on a later tick; combat continues safely.
+        }
+    }
+
+    private static final class HunterState {
+        UUID currentTarget;
+        UUID trackingTarget;
+        Vec3 trackingLastPosition;
+        net.minecraft.resources.ResourceKey<Level> trackingDimension;
+        Vec3 lastTargetPosition;
+        net.minecraft.resources.ResourceKey<Level> lastTargetDimension;
+        double previousTargetDistance = Double.NaN;
+        float previousTargetHealth = Float.NaN;
+        float previousHunterHealth = Float.NaN;
+        long lastCombatTick = Long.MIN_VALUE / 2L;
+        long lastArmorRepairTick;
+        long protectionCooldownUntil;
+        long pursuitCooldownUntil;
+        long trackingUntil;
+        long momentumCooldownUntil;
+        long lastMomentumHitTick;
+        long lastMessageTick = Long.MIN_VALUE;
+        long messageUntil;
+        long lastSeenTick;
+        int messagePriority;
+        int hitChain;
+        boolean targetDeathRecorded;
+        final Set<EquipmentSlot> warnedArmorSlots = new HashSet<>();
+        final Map<String, Long> eventCooldowns = new HashMap<>();
+    }
+
+    private static final class OpponentMemory {
+        int encounters;
+        int healing;
+        int retreats;
+        int victories;
+        int defeatsOfHunter;
+        long lastSeenTick;
+    }
+}
+'''
+presence_path.write_text(presence_code, encoding="utf-8")
+
+# Run the presence engine at the end of GodDialogue.tick so its prioritized
+# combat messages are not immediately overwritten by routine God commentary.
+god_path = root / (src + "GodDialogue.java")
+god_text = god_path.read_text(encoding="utf-8")
+tick_match = re.search(r"public static void tick\\(MinecraftServer server\\) \\{[\\s\\S]*?\\n    \\}", god_text)
+if not tick_match:
+    raise SystemExit("Could not find GodDialogue.tick(MinecraftServer) for Presence integration")
+tick_body = tick_match.group(0)
+if "GodPresenceSystem.tick(server);" not in tick_body:
+    tick_body = tick_body.rsplit("\\n    }", 1)[0] + "\\n        GodPresenceSystem.tick(server);\\n    }"
+    god_text = god_text[:tick_match.start()] + tick_body + god_text[tick_match.end():]
+    god_path.write_text(god_text, encoding="utf-8")
+
+# Clear only transient per-server state when the server lifecycle resets.
+edit(src + "TheAnonymousMod.java", [
+    ("            GodDialogue.clearTransientState();",
+     "            GodDialogue.clearTransientState();\\n            GodPresenceSystem.clearTransientState();")
+])
+
