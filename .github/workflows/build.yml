@@ -42,7 +42,8 @@ jobs:
             sed -n '1,380p' "build-src/TheAnonymous/src/main/java/dev/kuku/theanonymous/$file"
           done
           echo '===== client sources ====='
-          find build-src/TheAnonymous/src -type f -name '*Mixin.java' -print -exec sed -n '1,320p' {} \\\;
+          while IFS= read -r file; do echo "===== $file ====="; sed -n '1,320p' "$file"; done < <(find build-src/TheAnonymous/src -type f -name '*Mixin.java' -print)
+          file build-src/TheAnonymous/src/main/resources/assets/theanonymous/textures/entity/black_skin.png
           file build-src/TheAnonymous/src/main/resources/assets/theanonymous/textures/entity/black_skin.png
           echo '===== resources ====='
           find build-src/TheAnonymous/src/main/resources -type f -maxdepth 5 -print
