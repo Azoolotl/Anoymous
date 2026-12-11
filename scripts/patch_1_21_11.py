@@ -968,12 +968,12 @@ presence_path.write_text(presence_code, encoding="utf-8")
 # combat messages are not immediately overwritten by routine God commentary.
 god_path = root / (src + "GodDialogue.java")
 god_text = god_path.read_text(encoding="utf-8")
-tick_match = re.search(r"public static void tick\\(MinecraftServer server\\) \\{[\\s\\S]*?\\n    \\}", god_text)
+tick_match = re.search(r"public static void tick\(MinecraftServer server\) \{[\s\S]*?\n    \}", god_text)
 if not tick_match:
     raise SystemExit("Could not find GodDialogue.tick(MinecraftServer) for Presence integration")
 tick_body = tick_match.group(0)
 if "GodPresenceSystem.tick(server);" not in tick_body:
-    tick_body = tick_body.rsplit("\\n    }", 1)[0] + "\\n        GodPresenceSystem.tick(server);\\n    }"
+    tick_body = tick_body.rsplit("\n    }", 1)[0] + "\n        GodPresenceSystem.tick(server);\n    }"
     god_text = god_text[:tick_match.start()] + tick_body + god_text[tick_match.end():]
     god_path.write_text(god_text, encoding="utf-8")
 
