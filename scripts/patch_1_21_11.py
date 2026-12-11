@@ -796,12 +796,12 @@ public final class GodPresenceSystem {
             int points = Math.max(2, Math.min(64, (int) (distance / 1.5D)));
             for (int i = 0; i <= points; i++) {
                 Vec3 point = start.add(delta.scale((double) i / (double) points));
-                level.sendParticles(hunter, ParticleTypes.END_ROD, true,
+                level.sendParticles(hunter, ParticleTypes.END_ROD, true, true,
                         point.x, point.y, point.z, 1, 0.0D, 0.0D, 0.0D, 0.0D);
             }
         } else {
             Vec3 point = state.trackingLastPosition.add(0.0D, 0.75D, 0.0D);
-            level.sendParticles(hunter, ParticleTypes.END_ROD, true,
+            level.sendParticles(hunter, ParticleTypes.END_ROD, true, true,
                     point.x, point.y, point.z, 4, 0.35D, 0.45D, 0.35D, 0.01D);
         }
     }
