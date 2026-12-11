@@ -42,7 +42,8 @@ jobs:
             sed -n '1,380p' "build-src/TheAnonymous/src/main/java/dev/kuku/theanonymous/$file"
           done
           echo '===== client sources ====='
-          find build-src/TheAnonymous/src/main/java/dev/kuku/theanonymous/client -type f -maxdepth 2 -print -exec sed -n '1,320p' {} \\\;
+          find build-src/TheAnonymous/src -type f -name '*Mixin.java' -print -exec sed -n '1,320p' {} \\\;
+          file build-src/TheAnonymous/src/main/resources/assets/theanonymous/textures/entity/black_skin.png
           echo '===== resources ====='
           find build-src/TheAnonymous/src/main/resources -type f -maxdepth 5 -print
           echo '===== build.gradle ====='
