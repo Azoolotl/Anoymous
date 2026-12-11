@@ -35,6 +35,19 @@ jobs:
           tar -xJf the-anonymous-0.2.0-alpha.tar.xz -C build-src
       - name: Apply Minecraft 1.21.11 API compatibility patch
         run: python scripts/patch_1_21_11.py build-src/TheAnonymous
+      - name: Inspect requested-fix implementation points
+        run: |
+          for file in AnonymityController.java GodDialogue.java TheAnonymousMod.java AnonymousCommands.java CombatSystem.java; do
+            echo "===== $file ====="
+            sed -n '1,380p' "build-src/TheAnonymous/src/main/java/dev/kuku/theanonymous/$file"
+          done
+          echo '===== resources ====='
+          find build-src/TheAnonymous/src/main/resources -type f -maxdepth 5 -print
+          echo '===== build.gradle ====='
+          sed -n '1,280p' build-src/TheAnonymous/build.gradle
+          echo '===== fabric.mod.json ====='
+          cat build-src/TheAnonymous/src/main/resources/fabric.mod.json
+          for file in $(find build-src/TheAnonymous/src/main/resources -iname '*mixins*.json' -o -iname '*mixin*.json'); do echo "===== $file ====="; cat "$file"; done
       - name: Compile and package
         working-directory: build-src/TheAnonymous
         run: gradle --no-daemon clean build
