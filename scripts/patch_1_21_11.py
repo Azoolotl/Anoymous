@@ -980,6 +980,6 @@ if "GodPresenceSystem.tick(server);" not in tick_body:
 # Clear only transient per-server state when the server lifecycle resets.
 edit(src + "TheAnonymousMod.java", [
     ("            GodDialogue.clearTransientState();",
-     "            GodDialogue.clearTransientState();\\n            GodPresenceSystem.clearTransientState();")
+     "            GodDialogue.clearTransientState();\n            GodPresenceSystem.clearTransientState();")
 ])
 
