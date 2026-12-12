@@ -33,6 +33,8 @@ jobs:
           cat source-parts/part-*.b64 | base64 --decode > the-anonymous-0.2.0-alpha.tar.xz
           xz --test the-anonymous-0.2.0-alpha.tar.xz
           tar -xJf the-anonymous-0.2.0-alpha.tar.xz -C build-src
+      - name: Install Pillow for texture processing
+        run: python -m pip install --disable-pip-version-check Pillow
       - name: Apply Minecraft 1.21.11 API compatibility patch
         run: python scripts/patch_1_21_11.py build-src/TheAnonymous
       - name: Compile and package
