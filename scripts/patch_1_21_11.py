@@ -983,3 +983,110 @@ edit(src + "TheAnonymousMod.java", [
      "            GodDialogue.clearTransientState();\n            GodPresenceSystem.clearTransientState();")
 ])
 
+
+
+# Feminine Divine Guide dialogue library. The generated voice recordings can later
+# be placed under assets/the_anonymous/sounds/god/ using the IDs documented here.
+voice_code = r'''package dev.kuku.theanonymous;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
+
+public final class GodVoiceLines {
+    private static final Map<String, List<String>> LINES = Map.ofEntries(
+        Map.entry("combat_start", List.of(
+            "Careful now. You have company.",
+            "An opponent approaches. Stay focused.",
+            "This encounter may prove interesting.",
+            "Your opponent is not here to negotiate."
+        )),
+        Map.entry("target_analysis", List.of(
+            "Let me examine your opponent.",
+            "Their defenses are formidable. Proceed carefully.",
+            "Their armor is weak. This may be your opportunity.",
+            "Do not underestimate them. They are more capable than they appear."
+        )),
+        Map.entry("target_fleeing", List.of(
+            "They are getting away. Follow the trail I have revealed.",
+            "I have not lost sight of them.",
+            "There. I have found their trail."
+        )),
+        Map.entry("divine_pursuit", List.of(
+            "You are searching in the wrong direction. Follow the light.",
+            "Nothing escapes my sight.",
+            "Their movements are no longer hidden from me."
+        )),
+        Map.entry("armor_warning", List.of(
+            "Your armor is beginning to fail. Please, be careful.",
+            "That equipment will not protect you forever.",
+            "Your defenses are weakening. I would rather not see you hurt."
+        )),
+        Map.entry("armor_repaired", List.of(
+            "I've reinforced your armor. Try not to waste the protection.",
+            "Your defenses have been maintained. Continue.",
+            "There. A little more protection. Now, be careful."
+        )),
+        Map.entry("divine_protection", List.of(
+            "No. You are not falling here.",
+            "Stay with me. I will protect you.",
+            "A little more time. I have you.",
+            "I will not allow this journey to end so easily."
+        )),
+        Map.entry("divine_momentum", List.of(
+            "Yes! Keep that momentum!",
+            "You have found your rhythm. Do not lose it.",
+            "Excellent. Press your advantage.",
+            "Now, show them what you can do."
+        )),
+        Map.entry("surrounded", List.of(
+            "They are surrounding you. Stay close to your instincts.",
+            "Numbers do not decide the outcome. Keep your guard up.",
+            "Breathe. Watch their movements. I am right here."
+        )),
+        Map.entry("combat_recovery", List.of(
+            "It is over. Take a breath.",
+            "Well fought. Recover now.",
+            "You survived. That is what matters."
+        )),
+        Map.entry("critical_health", List.of(
+            "Your health is dangerously low!",
+            "Please, be careful!",
+            "Fall back. Survive first. We can fight another day."
+        )),
+        Map.entry("ambient", List.of(
+            "Every player has a story. Yours is still being written.",
+            "Power can change a person. Be certain it changes you for the better.",
+            "There is always more to discover.",
+            "Take a moment. Even you deserve some peace."
+        )),
+        Map.entry("personal", List.of(
+            "You know... I have grown rather fond of you.",
+            "I do not say this often, but I am glad you are here.",
+            "You do not have to prove yourself to me every moment.",
+            "You have done well, my dear Hunter. Truly."
+        ))
+    );
+
+    private GodVoiceLines() {}
+
+    public static String choose(String event, String fallback) {
+        List<String> choices = LINES.get(event);
+        if (choices == null || choices.isEmpty()) return fallback;
+        return choices.get(ThreadLocalRandom.current().nextInt(choices.size()));
+    }
+}
+'''
+voice_path = root / (src + "GodVoiceLines.java")
+voice_path.write_text(voice_code, encoding="utf-8")
+
+# Route Presence event dialogue through the dedicated feminine Guide line bank.
+presence_path = root / (src + "GodPresenceSystem.java")
+presence_text = presence_path.read_text(encoding="utf-8")
+old_call = "GodDialogue.privateMessage(hunter, line);"
+new_call = "GodDialogue.privateMessage(hunter, GodVoiceLines.choose(event, line));"
+if old_call in presence_text:
+    presence_text = presence_text.replace(old_call, new_call, 1)
+elif new_call not in presence_text:
+    raise SystemExit("Could not find Presence dialogue dispatch point")
+presence_path.write_text(presence_text, encoding="utf-8")
